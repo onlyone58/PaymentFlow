@@ -24,16 +24,23 @@ function getS3Client() {
   return client;
 }
 
-async function storeReportArtifact(key, body, contentType) {
+async function storeReportArtifact(key, body, contentType, contentDisposition) {
   await getS3Client().send(new PutObjectCommand({
     Bucket: process.env.REPORTS_S3_BUCKET,
     Key: key,
     Body: body,
     ContentType: contentType,
+    ...(contentDisposition ? { ContentDisposition: contentDisposition } : {}),
     ServerSideEncryption: 'AES256',
   }));
 }
 
+/**
+ * Creates or prepares report download url in reportArtifactStorage.
+ * @param {string} key - Value used by createReportDownloadUrl.
+ * @param {*} expiresIn - Value used by createReportDownloadUrl.
+ * @returns {*} Result produced by createReportDownloadUrl.
+ */
 function createReportDownloadUrl(key, expiresIn = SIGNED_URL_TTL_SECONDS) {
   const command = new GetObjectCommand({
     Bucket: process.env.REPORTS_S3_BUCKET,

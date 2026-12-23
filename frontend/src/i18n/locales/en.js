@@ -11,6 +11,7 @@ const en = {
     payFees: "Pay Fees",
     dashboard: "Dashboard",
     reports: "Reports",
+    analytics: "Analytics",
     fees: "Fees",
     feeRules: "Fee Rules",
     auditLogs: "Audit Logs",
@@ -657,6 +658,8 @@ const en = {
     dailyBreakdown: "Daily Breakdown",
     days: "{{count}} days",
     noPaymentsInPeriod: "No payments in this period",
+    emptyTitle: "No reports generated yet",
+    emptyDescription: "Generate a report to review payments and collections.",
   },
 
   dashboard: {

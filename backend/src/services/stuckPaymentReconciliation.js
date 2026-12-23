@@ -27,9 +27,15 @@ const PERMANENT_PROVIDER_FAILURES = new Set([
 let reconciliationQueue = null;
 let reconciliationWorker = null;
 
+/**
+ * Retrieves stuck payments from stuckPaymentReconciliation.
+ * @param {number} limit - Value used by findStuckPayments.
+ * @returns {Promise<*>} Result produced by findStuckPayments.
+ */
 async function findStuckPayments(limit = STUCK_PAYMENT_RECONCILIATION_MAX_BATCH) {
   return Payment.find({
     status: 'SUBMITTED',
+    signedSubmissionXdr: { $exists: false },
     submittedAt: { $lt: new Date(Date.now() - STUCK_PAYMENT_THRESHOLD_MS) },
     deletedAt: null,
   })
@@ -46,7 +52,10 @@ async function reconcileOne(payment, run) {
   }
 
   try {
-    const verified = await verifyTransaction(payment.txHash, school.stellarAddress, payment.schoolId);
+    const verified = await verifyTransaction(payment.txHash, school.stellarAddress, payment.schoolId).catch(error => {
+      if (error.code !== 'NOT_FOUND' || !payment.feeBumpTxHash) throw error;
+      return verifyTransaction(payment.feeBumpTxHash, school.stellarAddress, payment.schoolId);
+    });
     if (verified.studentId !== payment.studentId) {
       run.mismatchCount++;
       run.errorCount++;
@@ -122,6 +131,10 @@ async function reconcileOne(payment, run) {
   }
 }
 
+/**
+ * Provides the reconcile stuck payments operation in stuckPaymentReconciliation.
+ * @returns {Promise<*>} Result produced by reconcileStuckPayments.
+ */
 async function reconcileStuckPayments() {
   const run = await PaymentReconciliationRun.create({
     runId: randomUUID(),
@@ -135,6 +148,7 @@ async function reconcileStuckPayments() {
     while (true) {
       const query = {
         status: 'SUBMITTED',
+        signedSubmissionXdr: { $exists: false },
         submittedAt: { $lt: new Date(Date.now() - STUCK_PAYMENT_THRESHOLD_MS) },
         deletedAt: null,
         ...(lastId ? { _id: { $gt: lastId } } : {}),
@@ -204,6 +218,10 @@ async function reconcileStuckPayments() {
   }
 }
 
+/**
+ * Manages stuck payment reconciliation scheduler for stuckPaymentReconciliation.
+ * @returns {void} Completes without a return value.
+ */
 function startStuckPaymentReconciliationScheduler() {
   if (reconciliationWorker) return;
   const connection = getRedisClient();
@@ -236,6 +254,10 @@ function startStuckPaymentReconciliationScheduler() {
   });
 }
 
+/**
+ * Manages stuck payment reconciliation scheduler for stuckPaymentReconciliation.
+ * @returns {void} Completes without a return value.
+ */
 function stopStuckPaymentReconciliationScheduler() {
   const closing = [];
   if (reconciliationWorker) closing.push(reconciliationWorker.close());

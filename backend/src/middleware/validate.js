@@ -1,8 +1,6 @@
-  req.legacyOffsetPagination = req.query.page !== undefined;
-  req.legacyOffsetPagination = req.query.page !== undefined;
 'use strict';
 
-const Joi = require('joi');
+const { validateQuery } = require('./validateQuery');
 const { validateDecimalAmount } = require('../utils/decimalPrecision');
 
 const {
@@ -28,7 +26,14 @@ const {
   updateSchoolSchema,
 } = require('./schemas/requestLimitSchemas');
 
+/**
+ * Validates the supplied input in validate.
+ * @param {*} schema - Value used by validate.
+ * @param {*} source - Value used by validate.
+ * @returns {*} Result produced by validate.
+ */
 function validate(schema, source = 'body') {
+  if (source === 'query') return validateQuery(schema, { includeDetails: true });
   return (req, res, next) => {
     const { error, value } = schema.validate(req[source], {
       abortEarly: false,
@@ -124,6 +129,13 @@ function validateRegisterStudent(req, res, next) {
   return next();
 }
 
+/**
+ * Validates fee structure in validate.
+ * @param {object} req - Value used by validateFeeStructure.
+ * @param {object} res - Value used by validateFeeStructure.
+ * @param {Function} next - Value used by validateFeeStructure.
+ * @returns {*} Result produced by validateFeeStructure.
+ */
 function validateFeeStructure(req, res, next) {
   const { className, feeAmount } = req.body;
   const errors = [];
@@ -142,60 +154,9 @@ function validateFeeStructure(req, res, next) {
  * Validate pagination query params (page, limit) before any DB query.
  * Applies to all list endpoints. Allows unknown params through.
  */
-function validatePagination(req, res, next) {
-  const { error, value } = paginationSchema.validate(req.query, {
-    abortEarly: false,
-    convert: true,
-  });
-  if (error) {
-    const errors = error.details.map((d) => ({
-      field:   d.context?.key || d.path.join('.') || 'unknown',
-      message: d.message,
-    }));
-    return res.status(400).json({ errors, code: 'VALIDATION_ERROR' });
-  }
-  req.query = { ...req.query, ...value };
-  return next();
-}
-
-/**
- * Validate export pagination — allows up to 10 000 rows.
- */
-function validateExportPagination(req, res, next) {
-  const { error, value } = exportPaginationSchema.validate(req.query, {
-    abortEarly: false,
-    convert: true,
-  });
-  if (error) {
-    const errors = error.details.map((d) => ({
-      field:   d.context?.key || d.path.join('.') || 'unknown',
-      message: d.message,
-    }));
-    return res.status(400).json({ errors, code: 'VALIDATION_ERROR' });
-  }
-  req.query = { ...req.query, ...value };
-  return next();
-}
-
-/**
- * Validate audit log query parameters — enforces max lengths on all filter
- * strings before they reach the DB layer.
- */
-function validateAuditQuery(req, res, next) {
-  const { error, value } = auditQuerySchema.validate(req.query, {
-    abortEarly: false,
-    convert: true,
-  });
-  if (error) {
-    const errors = error.details.map((d) => ({
-      field:   d.context?.key || d.path.join('.') || 'unknown',
-      message: d.message,
-    }));
-    return res.status(400).json({ errors, code: 'VALIDATION_ERROR' });
-  }
-  req.query = value;
-  return next();
-}
+const validatePagination = validateQuery(paginationSchema, { includeDetails: true, legacyOffset: true });
+const validateExportPagination = validateQuery(exportPaginationSchema, { includeDetails: true });
+const validateAuditQuery = validateQuery(auditQuerySchema, { includeDetails: true, legacyOffset: true });
 
 /**
  * Validate PUT /api/students/:studentId body.

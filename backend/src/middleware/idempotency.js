@@ -84,6 +84,11 @@ async function refreshVolatileFields(body) {
   }
 }
 
+/**
+ * Provides the idempotency operation in idempotency.
+ * @param {object} opts - Value used by idempotency.
+ * @returns {*} Result produced by idempotency.
+ */
 function idempotency(opts = {}) {
   const failClosed = opts.failClosed ?? false; // Default to fail-open for backwards compatibility
   const criticalPaymentEndpoints = opts.criticalPaymentEndpoints ?? false;
@@ -98,7 +103,7 @@ function idempotency(opts = {}) {
       });
     }
 
-    const scope = req.path;
+    const scope = opts.schoolScoped ? `${req.schoolId}:${req.path}` : req.path;
     const canonicalKey = deriveIdempotencyKey(rawKey, scope);
     const fingerprint = fingerprintRequest(req.body);
 
