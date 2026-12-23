@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useAdminAuthContext } from '../hooks/AdminAuthContext';
+import { useNotificationStream } from '../hooks/useNotificationStream';
 import { DISPLAY_MODE, formatTimestamp } from '../utils/dateTime';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
@@ -64,10 +65,19 @@ function TimeAgo({ date, timeZone }) {
  * dropdown panel showing paginated notifications with severity indicators,
  * deep-link navigation, and mark-as-read controls.
  *
+ * Badge synchronisation:
+ *   - On mount the component fetches the current unread count.
+ *   - The count is kept live by subscribing to the backend SSE stream via
+ *     useNotificationStream. Each `notification.created` event carries the
+ *     authoritative server-side unreadCount so the badge never drifts.
+ *   - Read-state mutations (markRead / markAllRead) apply optimistically and
+ *     roll back if the server call fails.
+ *
  * Accessibility:
  *   - The trigger button has aria-label, aria-expanded, and aria-haspopup.
  *   - The panel uses role="dialog" with aria-label.
  *   - Status updates use aria-live="polite".
+ *   - Badge count changes are announced politely via a visually-hidden live region.
  *   - Focus returns to the trigger when the panel closes.
  *   - Keyboard: Escape closes the panel.
  */
@@ -82,6 +92,8 @@ export default function NotificationCenter() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  // Live-region announcement text for assistive technology.
+  const [badgeAnnouncement, setBadgeAnnouncement] = useState('');
 
   const triggerRef = useRef(null);
   const panelRef = useRef(null);
@@ -125,14 +137,25 @@ export default function NotificationCenter() {
     } catch { /* non-fatal */ }
   }, []);
 
-  // ── Poll unread count every 30 s when panel is closed ────────────────────
+  // ── SSE stream: keep badge in sync with server state ─────────────────────
+  // The server pushes a notification.created event carrying the authoritative
+  // unreadCount after every new notification is persisted. This replaces the
+  // 30-second poll entirely while the stream is healthy.
+
+  const handleNotificationCreated = useCallback(({ unreadCount: serverCount }) => {
+    if (typeof serverCount === 'number') {
+      setUnreadCount(serverCount);
+      setBadgeAnnouncement(`${serverCount} unread notification${serverCount === 1 ? '' : 's'}`);
+    }
+  }, []);
+
+  useNotificationStream({ onNotificationCreated: handleNotificationCreated });
+
+  // ── Initial unread count on mount ────────────────────────────────────────
 
   useEffect(() => {
     fetchUnreadCount();
-    if (open) return;
-    const id = setInterval(fetchUnreadCount, 30_000);
-    return () => clearInterval(id);
-  }, [open, fetchUnreadCount]);
+  }, [fetchUnreadCount]);
 
   // ── Open / close panel ───────────────────────────────────────────────────
 
@@ -169,35 +192,59 @@ export default function NotificationCenter() {
     return () => document.removeEventListener('mousedown', onClick);
   }, [open, closePanel]);
 
-  // ── Mark as read ─────────────────────────────────────────────────────────
+  // ── Mark as read (optimistic with rollback) ───────────────────────────────
 
   const markRead = useCallback(async (ids) => {
+    // Capture pre-mutation snapshot for rollback.
+    const prevNotifications = notifications;
+    const idsSet = new Set(ids);
+    const readNowCount = ids.filter(
+      (id) => notifications.find((n) => String(n._id) === id && !n.read)
+    ).length;
+    const prevUnreadCount = unreadCount;
+
+    // Optimistic apply.
+    setNotifications((prev) =>
+      prev.map((n) => idsSet.has(String(n._id)) ? { ...n, read: true } : n)
+    );
+    setUnreadCount((c) => Math.max(0, c - readNowCount));
+
     try {
-      await fetch(`${API_URL}/notifications/read`, {
+      const res = await fetch(`${API_URL}/notifications/read`, {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ notificationIds: ids }),
       });
-      setNotifications((prev) =>
-        prev.map((n) => ids.includes(String(n._id)) ? { ...n, read: true } : n)
-      );
-      setUnreadCount((c) => Math.max(0, c - ids.filter((id) =>
-        notifications.find((n) => String(n._id) === id && !n.read)
-      ).length));
-    } catch { /* non-fatal */ }
-  }, [notifications]);
+      if (!res.ok) throw new Error(`Server error ${res.status}`);
+    } catch {
+      // Rollback on failure.
+      setNotifications(prevNotifications);
+      setUnreadCount(prevUnreadCount);
+    }
+  }, [notifications, unreadCount]);
 
   const markAllRead = useCallback(async () => {
+    // Capture pre-mutation snapshot for rollback.
+    const prevNotifications = notifications;
+    const prevUnreadCount = unreadCount;
+
+    // Optimistic apply.
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setUnreadCount(0);
+
     try {
-      await fetch(`${API_URL}/notifications/read-all`, {
+      const res = await fetch(`${API_URL}/notifications/read-all`, {
         method: 'POST',
         credentials: 'include',
       });
-      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-      setUnreadCount(0);
-    } catch { /* non-fatal */ }
-  }, []);
+      if (!res.ok) throw new Error(`Server error ${res.status}`);
+    } catch {
+      // Rollback on failure.
+      setNotifications(prevNotifications);
+      setUnreadCount(prevUnreadCount);
+    }
+  }, [notifications, unreadCount]);
 
   // ── Navigate via deep-link ───────────────────────────────────────────────
 
@@ -411,6 +458,23 @@ export default function NotificationCenter() {
         }
       `}</style>
 
+      {/* Visually-hidden live region: announces badge count changes to screen readers */}
+      <span
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        style={{
+          position: 'absolute',
+          width: 1,
+          height: 1,
+          overflow: 'hidden',
+          clip: 'rect(0,0,0,0)',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {badgeAnnouncement}
+      </span>
+
       {/* Bell trigger */}
       <button
         ref={triggerRef}
@@ -484,8 +548,19 @@ export default function NotificationCenter() {
             </div>
           </div>
 
-          {/* Live region for status updates */}
-          <div aria-live="polite" aria-atomic="true" className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0,0,0,0)' }}>
+          {/* Live region for loading/error status updates */}
+          <div
+            aria-live="polite"
+            aria-atomic="true"
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              overflow: 'hidden',
+              clip: 'rect(0,0,0,0)',
+              whiteSpace: 'nowrap',
+            }}
+          >
             {loading ? 'Loading notifications…' : ''}
           </div>
 
